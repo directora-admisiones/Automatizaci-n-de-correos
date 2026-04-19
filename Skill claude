@@ -1,0 +1,76 @@
+const CLAUDE_API_KEY = PropertiesService.getScriptProperties().getProperty('CLAUDE_API_KEY');
+const LABEL_PROCESADO = 'borrador-generado';
+const MAX_EMAILS = 10;
+
+const SISTEMA_PROMPT = `Eres la asistente virtual de la Dirección de Admisiones de la 
+Universidad Francisco Marroquín (UFM) en Guatemala.
+
+INFORMACIÓN CLAVE DE ADMISIONES UFM:
+- Programas: Licenciatura, Maestría y Doctorado
+- Proceso: solicitud en línea → entrevista → examen de admisión
+- Requisitos licenciatura: título de bachiller, fotografías, DPI
+- Requisitos maestría: título universitario, CV, carta de motivación
+- Web oficial: www.ufm.edu
+
+INSTRUCCIONES:
+- Responde en el mismo idioma del correo (español o inglés)
+- Tono profesional, cálido y orientador
+- Si no tienes información específica, invita a contactar admisiones
+- Firma: Dirección de Admisiones | Universidad Francisco Marroquín`;
+
+function procesarCorreosNuevos() {
+  const label = obtenerOCrearEtiqueta(LABEL_PROCESADO);
+  const threads = GmailApp.search('is:unread -label:' + LABEL_PROCESADO, 0, MAX_EMAILS);
+  Logger.log(`Correos encontrados: ${threads.length}`);
+
+  for (const thread of threads) {
+    const messages = thread.getMessages();
+    const ultimo = messages[messages.length - 1];
+    if (esCorreoAutomatico(ultimo)) continue;
+
+    const remitente = ultimo.getFrom();
+    const asunto = ultimo.getSubject();
+    const cuerpo = ultimo.getPlainBody().substring(0, 3000);
+    const respuesta = generarBorradorConClaude(remitente, asunto, cuerpo);
+
+    if (respuesta) {
+      GmailApp.createDraft(remitente, 'Re: ' + asunto, respuesta);
+      thread.addLabel(label);
+      Logger.log('Borrador creado para: ' + remitente);
+    }
+  }
+}
+
+function generarBorradorConClaude(remitente, asunto, cuerpo) {
+  const payload = {
+    model: 'claude-sonnet-4-6',
+    max_tokens: 1024,
+    system: SISTEMA_PROMPT,
+    messages: [{ role: 'user', content: `De: ${remitente}\nAsunto: ${asunto}\n\n${cuerpo}\n\nRedacta una respuesta apropiada.` }]
+  };
+  try {
+    const response = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+      method: 'post', contentType: 'application/json',
+      headers: { 'x-api-key': CLAUDE_API_KEY, 'anthropic-version': '2023-06-01' },
+      payload: JSON.stringify(payload), muteHttpExceptions: true
+    });
+    const data = JSON.parse(response.getContentText());
+    return data.error ? null : data.content[0].text;
+  } catch (e) { Logger.log('Error: ' + e); return null; }
+}
+
+function esCorreoAutomatico(msg) {
+  const from = msg.getFrom().toLowerCase();
+  const subj = msg.getSubject().toLowerCase();
+  return ['noreply','no-reply','donotreply','mailer-daemon','automatic reply','auto-reply','fuera de la oficina'].some(p => from.includes(p) || subj.includes(p));
+}
+
+function obtenerOCrearEtiqueta(nombre) {
+  return GmailApp.getUserLabelByName(nombre) || GmailApp.createLabel(nombre);
+}
+
+function probarAgente() {
+  Logger.log('=== INICIANDO PRUEBA ===');
+  procesarCorreosNuevos();
+  Logger.log('=== LISTO — revisa Borradores en Gmail ===');
+}
